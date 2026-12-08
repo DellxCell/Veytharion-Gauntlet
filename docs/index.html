@@ -53,6 +53,8 @@ a.get { font: 600 14px var(--body); color: #0b0710; text-decoration: none; backg
 a.src { font: 500 14px var(--body); color: var(--text); text-decoration: none; border: 1px solid var(--line); border-radius: 10px; padding: 9px 15px; }
 a.src:hover { border-color: var(--accent); }
 a:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+a.back { display: inline-flex; align-items: center; gap: 6px; font: 500 13px var(--body); color: var(--muted); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 5px 13px; margin-bottom: 18px; }
+a.back:hover { color: var(--text); border-color: var(--accent); }
 .get-note { color: var(--muted); font-size: 13px; }
 .hero { margin: 0; }
 .hero img { width: 100%; aspect-ratio: 2 / 1; object-fit: cover; display: block; border-radius: 14px; border: 1px solid var(--line); }
@@ -88,12 +90,13 @@ footer a:hover { color: var(--text); }
 <main>
   <header>
     <div style="min-width:0;flex:1">
+      <a class="back" href="https://dellxcell.github.io/"><span aria-hidden="true">&larr;</span> All of DellxCell's Kronos mods</a>
       <h1><span>Veytharion&#x27;s <span class="hl">Gauntlet</span></span><span class="ver">1.2.1</span></h1>
       <p class="tag">A boss arena Survival mode for Black Ops 7 Zombies on Rex Infernus, made for Kronos. Jump to any boss round, beat each boss for an upgrade that lasts the match, and take on all four at round 999.</p>
       <div class="promise"><span>Solo or a squad of 4</span><span>6 boss rounds</span><span>No game files replaced</span><span>Free</span></div>
       <div class="cta">
-        <a class="get" href="https://github.com/DellxCell/Veytharion-Gauntlet/releases/latest">Download</a>
-        <a class="src" href="https://github.com/DellxCell/Veytharion-Gauntlet">Source code</a>
+        <a class="get" href="https://github.com/DellxCell/Veytharion-Gauntlet">Download</a>
+        <a class="src" href="https://github.com/DellxCell/Veytharion-Gauntlet/releases/latest">Source code</a>
         <span class="get-note">Kronos Workshop listing waiting for approval.</span>
       </div>
     </div>
@@ -194,6 +197,7 @@ footer a:hover { color: var(--text); }
   <footer>
     <span>Black Ops 7 + Kronos</span>
     <span>Made by <b>DellxCell</b> (The Hamster)</span>
+    <span><a href="https://dellxcell.github.io/">All of DellxCell's Kronos mods</a></span>
     <span><a href="https://github.com/DellxCell/Veytharion-Gauntlet">Source code and releases on GitHub</a></span>
     <span>Fan-made. Not affiliated with the Kronos team or Activision.</span>
   </footer>
