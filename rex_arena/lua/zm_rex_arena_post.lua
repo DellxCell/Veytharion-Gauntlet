@@ -2512,7 +2512,7 @@ local C=rawget(G,"CLUA")
 local hash=type(C)=="table" and C.PushXHash or rawget(G,"xhash")
 if type(hash)~="function" then return end
 
-local A={version="1.2.1",installed=false,logged={},publishing=false}
+local A={version="1.3",installed=false,logged={},publishing=false}
 rawset(G,"REX_ARENA_MENU",A)
 
 local function log(message)
@@ -2991,6 +2991,11 @@ local function install()
             local controller=state.scope or state.controller or 0
             local ok,why=pcall(select_playlist,controller,source)
             if not ok then once("start","start not redirected: "..tostring(why));return end
+            -- 1.3: a new match starts without a resumed match's progress
+            pcall(function()
+                local write=slot(rawget(G,"Dvar"),"0x1e3cb005036e0c0f") or slot(rawget(G,"Dvar"),"SetDvarString")
+                write(C.PushXHashDvar("rex_arena_resume"),"none")
+            end)
             local before=state.request
             local result=pack(original(source,...))
             local request=state.request
@@ -3015,6 +3020,13 @@ local function install()
     local function arena_row()
         local request=state.request
         if type(request)=="table" and request.rex_arena==true then return ROW_OF[request.id],request.id,request end
+        -- 1.3: a resumed Gauntlet save waits in the lobby on Kronos' own
+        -- request, which has no launcher record. The solo row names it.
+        local compatibility=rawget(G,"KRONOS_RETAIL_K1")
+        local resume=type(compatibility)=="table" and rawget(compatibility,"nativeResume") or nil
+        if type(resume)=="table" and resume.rex_arena==true then
+            return ROWS[1].id,"saved game",{record={asset=resume.asset,map=resume.map},step="saved game"}
+        end
     end
     -- The lobby's game type, as the mode line reads it.
     local function lobby_gametype(controller)
@@ -3259,6 +3271,319 @@ local function try_install()
 end
 A.try_install=try_install
 
+-- [rex arena save begin]
+-- 1.3: Save & Quit, in the Gauntlet's own save file. Kronos keeps one save
+-- per map, and a Gauntlet match is Rex Infernus round-based (zm_rb) to it, so
+-- the two would replace each other (user: "it shouldnt replace the save man").
+-- Kronos writes and reads the file that its save slot setting names. For a
+-- Gauntlet match that is "rex_arena": kronos/saves/rex_arena.json, next to Rex
+-- Infernus' own zm_sat_scarab.json. Kronos' menus only know the stock slots,
+-- so the Dvar readers answer with Rex Infernus' slot for ours, and Kronos'
+-- save checks and saved-game start work as they are.
+-- After a restart Kronos looks for stock saves only. Ours is remembered as
+-- "rex_arena=<progress>" in kronos_bo6_var, which Kronos' own menu script
+-- keeps in kronos/bo6/picks.json (Nuketown Survival does the same).
+-- <progress> is what the save cannot hold itself (zm_rex_arena.gsc,
+-- ra_save_publish): boss events done and the boss rewards earned, 0 to 511.
+local ENGINE_MAP_KEY="0xef237da69bb64ef6"
+local ENGINE_MODE_KEY="0xe65e9a96eb2ff62b"
+local SAVE_SLOT_KEY="0xa29c4a22748b998f"
+-- The game mode of the saved Rex Infernus match, empty when there is none.
+local REX_SAVE_KEY="0x69c1d49dd96ad59c"
+local SAVE_LIST_KEY="kronos_bo6_var"
+local SAVE_SLOT="rex_arena"
+local SAVE_MODE="zm_rb"
+local SAVE_LABEL="Survival"
+local SAVE_PROGRESS_MAX=511
+local SAVE_ROW_IMAGE="rex_arena_save_row"
+local SAVE_PREVIEW_IMAGE="rex_arena_save_preview"
+-- Settings the arena needs that a fresh start gets from the launcher's Rex
+-- round-based record (1000000006). Kronos' native resume does not set them,
+-- so after a restart they would be off: Rex's Void Claw pedestal system, the
+-- Rampage Inducer and the hidden power-ups. The rest of that record is left
+-- out to keep the one-line launch command short.
+local RESUME_SETTINGS={
+    {"d0fb5140c8aff08e","1"},{"54d97c81fc15dc50","1"},{"c5a3ce6529ef6314","1"},
+}
+A.resume_settings=RESUME_SETTINGS
+local save_getters=setmetatable({},{__mode="k"})
+
+local function save_number(text)
+    local progress=type(text)=="string" and string.match(text,"^%d+$") and tonumber(text)
+    if progress and progress<=SAVE_PROGRESS_MAX then return progress end
+end
+-- The progress of the Gauntlet save in Kronos' list, or nil without a save.
+local function saved_progress()
+    for name,value in string.gmatch(dvar_text(SAVE_LIST_KEY) or "","([^;=]+)=([^;]*)") do
+        if name==SAVE_SLOT then return save_number(value) end
+    end
+end
+A.saved_progress=saved_progress
+-- Kronos' list with our entry last (it is cut from the front when full);
+-- every other entry stays as it is.
+local function save_list(text,progress)
+    local out={}
+    for entry in string.gmatch(text or "","[^;]+") do
+        if string.match(entry,"^([^=]*)=")~=SAVE_SLOT then out[#out+1]=entry end
+    end
+    out[#out+1]=SAVE_SLOT.."="..string.format("%d",progress)
+    return table.concat(out,";")..";"
+end
+
+-- A script dvar's console name is its hash ("#x3" and 16 digits).
+local function console_name(name)
+    local push=type(C)=="table" and C.PushXHashDvar
+    if type(push)~="function" then return nil end
+    local ok,value=pcall(push,name)
+    if not ok or value==nil then return nil end
+    local text=string.lower(tostring(value))
+    local hex=string.match(text,"#x%d(%x+)") or string.match(text,"0x(%x+)")
+    if not hex or #hex>16 then return nil end
+    return "#x3"..string.rep("0",16-#hex)..hex
+end
+
+local save_pictures={}
+local function save_picture(name)
+    if save_pictures[name]~=nil then return save_pictures[name] end
+    local asset=rawget(G,"xhashasset") or (type(C)=="table" and C.PushXHashAsset)
+    local register=rawget(G,"RegisterMaterial")
+    if type(asset)~="function" or type(register)~="function" then return nil end
+    local ok,value=pcall(function()
+        local picture=asset(name)
+        if picture~=nil and register(picture)~=nil then return picture end
+    end)
+    if ok then save_pictures[name]=value;return value end
+end
+
+local function install_save_hooks()
+    local compatibility=rawget(G,"KRONOS_RETAIL_K1")
+    if type(compatibility)~="table" or A.save_owner==compatibility
+        or type(compatibility.dispatchSave)~="function" or type(compatibility.resumeEntry)~="function"
+        or type(compatibility.savedEntries)~="function" or type(compatibility.saveContextReady)~="function" then return end
+    local dvars=rawget(G,"Dvar")
+    local get,get_key=slot(dvars,"0x254084d7ca2317bb")
+    if type(get)~="function" then get,get_key=slot(dvars,"GetDvarString") end
+    local set=slot(dvars,"0x1e3cb005036e0c0f") or slot(dvars,"SetDvarString")
+    local push=type(C)=="table" and C.PushXHashDvar
+    if type(get)~="function" or type(set)~="function" or type(push)~="function" then return end
+    local slot_key,rex_key,list_key=push(SAVE_SLOT_KEY),push(REX_SAVE_KEY),push(SAVE_LIST_KEY)
+    if slot_key==nil or rex_key==nil or list_key==nil then return end
+
+    local native_get=save_getters[get] or get
+    local function raw(key)
+        local ok,value=pcall(native_get,key)
+        if ok and type(value)=="string" then return value end
+    end
+    local function write(key,value)
+        if type(value)~="string" then return false end
+        pcall(set,key,value)
+        return raw(key)==value
+    end
+    local function refuse(message)
+        log(message)
+        if type(compatibility.saveError)=="function" then compatibility.saveError(message) end
+        return false
+    end
+
+    -- While our save is resumed, Kronos checks that a Rex Infernus round-based
+    -- save is listed. It gets that answer whether there is one or not; its own
+    -- list (listing) is still made from what is really there.
+    local resuming,listing=false,false
+    local function rex_save_expected()
+        if listing then return false end
+        local request=compatibility.nativeResume
+        return resuming or (type(request)=="table" and request.rex_arena==true)
+    end
+    local function normalize(key,original)
+        if save_getters[original] then return end
+        local function normalized(dvar,...)
+            if dvar==rex_key and rex_save_expected() then return SAVE_MODE end
+            local value=original(dvar,...)
+            if dvar==slot_key and value==SAVE_SLOT then return MAP end
+            return value
+        end
+        save_getters[normalized]=original
+        rawset(dvars,key,normalized)
+    end
+    normalize(get_key,get)
+    local alias=rawget(dvars,"GetDvarString")
+    if get_key~="GetDvarString" and type(alias)=="function" then normalize("GetDvarString",alias) end
+
+    hook(compatibility,"dispatchSave",function(original)
+        return function(...)
+            local map=dvar_text(ENGINE_MAP_KEY) or dvar_text("ui_mapname")
+            if map~=MAP or compatibility.savePending or compatibility.saveDispatch then return original(...) end
+            local mode=dvar_text(ENGINE_MODE_KEY) or dvar_text("ui_gametype")
+            local slot_before,list_before=raw(slot_key),raw(list_key)
+            if mode~=SAVE_MODE or not arena_match() then
+                -- Every start of a Rex Infernus match sets its own slot. If ours
+                -- is set here, it is not certain whose match this is: neither
+                -- save may be written over.
+                if slot_before==SAVE_SLOT then
+                    return refuse("The Rex Infernus save could not be prepared. The match has not been ended.")
+                end
+                return original(...)
+            end
+            -- not ready: Kronos refuses it with its own message
+            if not compatibility.saveContextReady() then return original(...) end
+            if dvar_text("rex_arena_ckpt")~="1" then
+                return refuse("The Gauntlet saves at the end of each round. Finish this round first.")
+            end
+            local progress=save_number(dvar_text("rex_arena_save")) or 0
+            local function undo()
+                write(slot_key,slot_before);write(list_key,list_before)
+            end
+            if not (write(slot_key,SAVE_SLOT) and write(list_key,save_list(list_before,progress))) then
+                undo()
+                return refuse("The Gauntlet save could not be prepared. The match has not been ended.")
+            end
+            local result=pack(pcall(original,...))
+            local accepted=(result[1] and result[2]==true) or compatibility.savePending
+            if not accepted then undo() end
+            if not result[1] then error(result[2],0) end
+            if accepted then log("requested the Gauntlet save, slot "..SAVE_SLOT..", progress "..progress) end
+            return unpack(result,2,result.n)
+        end
+    end)
+
+    -- Our row in Continue Saved Game. Kronos checks a row's game mode against
+    -- the Rex Infernus save before it selects or starts it; ours always says
+    -- what that check reads.
+    local own_row
+    local function gauntlet_row()
+        if own_row then return own_row end
+        local launcher=rawget(G,"LUMEN_ZM_LOCAL_START")
+        local resolve=type(launcher)=="table" and launcher.resolveSavedGame
+        if type(resolve)~="function" then return nil end
+        local ok,record=pcall(resolve,MAP,SAVE_MODE)
+        if not ok or type(record)~="table" then return nil end
+        record=copy(record);record.label=SAVE_LABEL
+        local pictures={icon=save_picture(SAVE_ROW_IMAGE),background=save_picture(SAVE_PREVIEW_IMAGE)}
+        local row=setmetatable({map=MAP,record=record,label=TITLE.." - "..SAVE_LABEL,rex_arena=true},{
+            __index=function(_,key)
+                if key~="gt" then return pictures[key] end
+                local read,value=pcall(rawget(dvars,get_key),rex_key)
+                return read and tostring(value) or SAVE_MODE
+            end,
+            -- Kronos writes both pictures after it fetches the rows.
+            __newindex=function(entry,key,value)
+                if pictures[key]==nil then rawset(entry,key,value) end
+            end})
+        if pictures.icon~=nil and pictures.background~=nil then own_row=row end
+        return row
+    end
+    hook(compatibility,"savedEntries",function(original)
+        return function(...)
+            listing=true
+            local result=pack(pcall(original,...))
+            listing=false
+            if not result[1] then error(result[2],0) end
+            local rows=result[2]
+            local progress=type(rows)=="table" and compatibility.enabled and in_frontend()==true and saved_progress()
+            local row=progress and gauntlet_row()
+            if row then
+                local at=#rows+1
+                for index,entry in ipairs(rows) do
+                    if type(entry)=="table" and entry.map==MAP then at=index+1 end
+                end
+                table.insert(rows,at,row)
+                if not A.save_listed then
+                    A.save_listed=true
+                    local text=raw(list_key)
+                    local moved=save_list(text,progress)
+                    if moved~=text then write(list_key,moved) end
+                    log("the Gauntlet save is listed, progress "..progress)
+                end
+            end
+            return unpack(result,2,result.n)
+        end
+    end)
+    -- When Kronos fills the list again it looks for the row that was selected
+    -- by map and mode, which Rex Infernus and the Gauntlet share.
+    if type(compatibility.selectRetailSave)=="function" then
+        local selected={}
+        hook(compatibility,"selectRetailSave",function(original)
+            return function(controller,index,...)
+                local screen=compatibility.retailSaveHooks
+                local rows=type(screen)=="table" and type(screen.rows)=="table" and screen.rows[controller]
+                local row=type(rows)=="table" and rows[index]
+                if row and row.map==MAP and screen.preparing and selected[controller]~=nil then
+                    for other,entry in ipairs(rows) do
+                        if entry.map==MAP and (entry.rex_arena==true)==selected[controller] then index=other;row=entry end
+                    end
+                end
+                local result=pack(original(controller,index,...))
+                if result[1]==true and row then
+                    if row.map==MAP then selected[controller]=row.rex_arena==true else selected[controller]=nil end
+                end
+                return unpack(result,1,result.n)
+            end
+        end)
+    end
+
+    hook(compatibility,"resumeEntry",function(original)
+        return function(entry,...)
+            if type(entry)~="table" or entry.map~=MAP then return original(entry,...) end
+            local gauntlet=entry.rex_arena==true
+            local progress=gauntlet and saved_progress()
+            if gauntlet and not progress then
+                return refuse("This saved-game entry changed. Open Continue Saved Game again.")
+            end
+            local bots=rawget(G,"__kronosBotsAdded")
+            if gauntlet then
+                entry={map=MAP,gt=SAVE_MODE,record=entry.record,label=entry.label}
+                resuming=true
+                -- Kronos' resume adds its configured test bots; a Gauntlet
+                -- start never does.
+                rawset(G,"__kronosBotsAdded",true)
+            end
+            local result=pack(pcall(original,entry,...))
+            if gauntlet then resuming=false;rawset(G,"__kronosBotsAdded",bots) end
+            if not result[1] then error(result[2],0) end
+            local request=compatibility.nativeResume
+            if result[2]~=true or type(request)~="table" or request.map~=MAP or request.gt~=entry.gt then
+                return unpack(result,2,result.n)
+            end
+            local prefix=type(request.command)=="string" and string.match(request.command,"^(.-)xpartygo$")
+            if gauntlet then
+                request.rex_arena=true
+                local resume=console_name("rex_arena_resume")
+                -- The match reads the slot when it loads, so ours goes in now.
+                if not prefix or not resume or not write(slot_key,SAVE_SLOT) then
+                    compatibility.cancelNativeResume(request,"The Veytharion's Gauntlet saved launch command is unavailable.",true)
+                    return false
+                end
+                local settings=""
+                for _,item in ipairs(RESUME_SETTINGS) do settings=settings.."set #x3"..item[1].." "..item[2]..";" end
+                request.command=prefix..settings.."set #x3dddf7dca1a52e591 "..POI..";set "..resume.." "
+                    ..string.format("%d",progress)..";xpartygo"
+                log("resuming the Gauntlet save, progress "..progress)
+            elseif dvar_text(POI_KEY)==POI then
+                -- A Gauntlet match earlier in this session left the arena
+                -- marker on; Kronos' resume never clears it.
+                if not prefix then
+                    compatibility.cancelNativeResume(request,"The Rex Infernus saved launch command is unavailable.",true)
+                    return false
+                end
+                request.command=prefix.."set #x3dddf7dca1a52e591 null;xpartygo"
+                log("resuming a stock Rex Infernus save, arena marker cleared")
+            end
+            return unpack(result,2,result.n)
+        end
+    end)
+    A.save_owner=compatibility
+    once("save","Save & Quit hooks on")
+end
+A.install_save_hooks=install_save_hooks
+-- [rex arena save end]
+
+pcall(install_save_hooks)
+if A.save_owner==nil then
+    local K=rawget(G,"KRONOS")
+    if type(K)=="table" and type(K.onRequire)=="function" then
+        K.onRequire(function() if A.save_owner==nil then pcall(install_save_hooks) end end)
+    end
+end
 if not A.loading_hooked or not A.map_lookup_hooked then
     local K=rawget(G,"KRONOS")
     if type(K)=="table" and type(K.onRequire)=="function" then

@@ -290,7 +290,7 @@ autoexec ra_register()
         return;
 
     ra_read_launch();
-    nengine_store_set( "rex_arena", "version", "1.2.1" );
+    nengine_store_set( "rex_arena", "version", "1.3" );
     nengine_store_set( "rex_arena", "host", "zm_sat_scarab" );
     nengine_store_set( "rex_arena", "poi", "zone_boss_arena_ff" );
     nengine_store_set( "rex_arena", "status", "registered" );
@@ -322,6 +322,9 @@ autoexec ra_register()
     level.ra_spawn_calls = 0;
     level.ra_players_moved = 0;
     level.ra_ready = 0;
+    ra_save_init();
+    nengine_store_set( "rex_arena", "arena_floor", "not_asked" );
+    nengine_store_set( "rex_arena", "arena_fetch", "not_needed" );
     ra_mark( "registered" );
     level callback::add( #"player_spawned", &ra_spawned );
     // player damage event: cancels fall damage during the drop only
@@ -346,6 +349,221 @@ autoexec ra_register()
         level thread ra_warden_fade_watch();
     if ( !ra_launch_off( "exfil_boss" ) )
         level thread ra_exfil_boss_watch();
+}
+
+// 1.3: Save & Quit. Kronos' save keeps the round, weapons, armor and perks,
+// but not this mode's boss events and rewards. They are kept as one number
+// (0 to 511): 1 to 32 are the boss events done (level.ra_boss_done 0 to 5),
+// 64, 128 and 256 the beaten Z-Rex, Guardian and Caltheris with their rewards.
+// It goes to dvar rex_arena_save; the mod Lua keeps it with the save at Save &
+// Quit and gives it back in rex_arena_resume when the save is resumed ("none"
+// in a new match). A boss still being fought does not count as done, so its
+// fight starts again on resume.
+function ra_save_init()
+{
+    level.ra_sv_quiet = 0;
+    level.ra_sv_wait = 0;
+    level.ra_sv_last = -1;
+    level.ra_sv_on = [];
+    level.ra_sv_r = [];
+    level.ra_sv_given = getdvar( @"rex_arena_resume", "none" ) != "none";
+    level.ra_sv_p = level.ra_sv_given ? int( getdvar( @"rex_arena_resume", "0" ) ) : 0;
+    if ( !isdefined( level.ra_sv_p ) || level.ra_sv_p < 0 || level.ra_sv_p > 511 )
+        level.ra_sv_p = 0;
+    setdvar( @"rex_arena_save", "" + level.ra_sv_p );
+    setdvar( @"rex_arena_ckpt", "0" );
+    nengine_store_set( "rex_arena", "save_progress", level.ra_sv_p );
+    nengine_store_set( "rex_arena", "save_ready", 0 );
+    nengine_store_set( "rex_arena", "save_resume", level.ra_sv_given ? "progress " + level.ra_sv_p + " given" : "none" );
+}
+
+// Is there something to save yet? The game fills its save when a round ends, so
+// a Save & Quit before that writes an empty one. The mod Lua refuses it until
+// rex_arena_ckpt is 1. A match started from a saved game has that save already.
+function ra_save_watch()
+{
+    level namespace_42ffbe510c7bd5b1::function_3e93ae4f7823fe81( "on_round_end", &ra_save_filled );
+    if ( isdefined( level.var_a61a85ad97fb6fae ) && istrue( level.var_a61a85ad97fb6fae.var_cccdb0a426251ee0 ) )
+        ra_save_filled( undefined );
+}
+
+function ra_save_filled( info )
+{
+    setdvar( @"rex_arena_ckpt", "1" );
+    nengine_store_set( "rex_arena", "save_ready", 1 );
+}
+
+// Right after ra_sp_roster: the boss events done, before the first round.
+function ra_save_apply()
+{
+    if ( !level.ra_sv_given )
+        return;
+    level.ra_sv_wait = 1;
+    level.ra_sv_x = level.ra_sv_p;
+    level.ra_sv_idx = 0;
+    while ( level.ra_sv_idx < 9 )
+    {
+        if ( level.ra_sv_idx < 6 )
+            level.ra_boss_done[ level.ra_sv_idx ] = level.ra_sv_x % 2;
+        else
+            level.ra_sv_r[ level.ra_sv_idx - 6 ] = level.ra_sv_x % 2;
+        level.ra_sv_x = int( level.ra_sv_x / 2 );
+        level.ra_sv_idx++;
+    }
+    level thread ra_save_restore();
+}
+
+// The rewards, once a player has landed and the saved round is set. A match
+// still in round 1 then did not load a save (a restart, or a failed load):
+// it starts from nothing.
+function ra_save_restore()
+{
+    level endon( #"game_ended" );
+    level.ra_sv_t = 0;
+    while ( !isdefined( level.ra_land_t ) && level.ra_sv_t < 240 )
+    {
+        level.ra_sv_t++;
+        wait 0.5;
+    }
+    level.ra_sv_t = 0;
+    while ( ( !isdefined( level.var_6781718da4f78d1c ) || !isdefined( level.var_6781718da4f78d1c.roundnumber ) || level.var_6781718da4f78d1c.roundnumber < 2 ) && level.ra_sv_t < 40 )
+    {
+        level.ra_sv_t++;
+        wait 0.5;
+    }
+    if ( level.ra_sv_t >= 40 )
+    {
+        level.ra_sv_idx = 0;
+        while ( level.ra_sv_idx < 6 )
+        {
+            level.ra_boss_done[ level.ra_sv_idx ] = 0;
+            level.ra_sv_idx++;
+        }
+        level.ra_sv_wait = 0;
+        setdvar( @"rex_arena_resume", "none" );
+        nengine_store_set( "rex_arena", "save_resume", "progress " + level.ra_sv_p + " dropped: the match is in round 1, no save was loaded" );
+        ra_note( "NEW RUN", "No saved game was loaded, so this run starts in round 1.", 10 );
+        return;
+    }
+    level.ra_sv_round = level.var_6781718da4f78d1c.roundnumber;
+    level.ra_vcr_done = [];
+    level.ra_vcr_count = 0;
+    level.ra_vcr_list = "";
+    level.ra_sv_idx = 0;
+    while ( level.ra_sv_idx < 3 )
+    {
+        if ( level.ra_sv_r[ level.ra_sv_idx ] )
+        {
+            level.ra_sv_e = level.ra_sv_idx == 2 ? 3 : level.ra_sv_idx;
+            level.ra_vcr_done[ level.ra_sv_e ] = 1;
+            level.ra_vcr_count++;
+            level.ra_vcr_list = level.ra_vcr_list + " round " + level.ra_boss_round[ level.ra_sv_e ] + " (saved)";
+        }
+        level.ra_sv_idx++;
+    }
+    level.ra_sv_wait = 0;
+    level.ra_sv_text = "progress " + level.ra_sv_p + " in round " + level.ra_sv_round + ", Void Talon " + level.ra_vcr_count + " of 3";
+    if ( level.ra_sv_r[ 0 ] )
+        ra_save_gold();
+    if ( level.ra_sv_r[ 2 ] )
+    {
+        level.ra_sv_quiet = 1;
+        ra_caltheris_pap_reward();
+        level.ra_sv_quiet = 0;
+        level.ra_sv_text = level.ra_sv_text + "; Pack-a-Punch IV";
+    }
+    if ( level.ra_sv_r[ 1 ] )
+    {
+        // the cap now, the rest once the Arsenal has its menu
+        if ( !isdefined( level.var_48e2b36291b57f44 ) || level.var_48e2b36291b57f44 < 5 )
+            level.var_48e2b36291b57f44 = 5;
+        level.ra_sv_t = 0;
+        while ( !isdefined( level.var_a8a90c8a6ff537ea ) || !isdefined( level.var_a8a90c8a6ff537ea[ #"hash_1ab0119734c3d7c1" ] ) || !isdefined( level.var_a8a90c8a6ff537ea[ #"hash_1ab0119734c3d7c1" ].var_3d80f21b259dad6 ) )
+        {
+            level.ra_sv_t++;
+            if ( level.ra_sv_t > 120 )
+                break;
+            wait 0.5;
+        }
+        level.ra_sv_quiet = 1;
+        ra_guardian_ultra_reward();
+        level.ra_sv_quiet = 0;
+        level.ra_sv_text = level.ra_sv_text + "; Ultra rarity";
+    }
+    if ( level.ra_vcr_count >= 3 )
+    {
+        level.ra_sv_t = 0;
+        while ( ( !isdefined( level.ra_vc_made ) || level.ra_vc_made.size < 1 ) && level.ra_sv_t < 660 )
+        {
+            level.ra_sv_t++;
+            wait 0.5;
+        }
+        if ( !istrue( level.ra_vcr_up ) )
+        {
+            level.ra_sv_quiet = 1;
+            ra_void_claw_upgrade();
+            level.ra_sv_quiet = 0;
+        }
+        level.ra_sv_text = level.ra_sv_text + "; Void Talon";
+    }
+    nengine_store_set( "rex_arena", "save_resume", "restored: " + level.ra_sv_text );
+    nengine_store_save( "rex_arena", "runtime" );
+}
+
+// Golden Armor for each player who does not have it, as ra_zrex_gold_reward
+// gives it, without the popup.
+function ra_save_gold()
+{
+    level.ra_sv_text = level.ra_sv_text + "; Golden Armor for";
+    level.ra_sv_idx = 0;
+    while ( isdefined( level.players ) && level.ra_sv_idx < level.players.size )
+    {
+        if ( isdefined( level.players[ level.ra_sv_idx ] ) )
+        {
+            if ( istrue( level.players[ level.ra_sv_idx ].var_a1faa64d8c07872e ) )
+                level.ra_sv_text = level.ra_sv_text + " player " + level.ra_sv_idx + " (kept by the save)";
+            else
+            {
+                level.players[ level.ra_sv_idx ] namespace_60b3bdcc70f79fc6::function_81557bcd4ddf6a05( #"hash_ce6dbbcbb4e41fbf", #"hash_27c1e4caeb1b7199" );
+                level.players[ level.ra_sv_idx ] namespace_74c85f0ddf2d285f::function_fdbe2cad6d8bb7e7( 3 );
+                level.ra_sv_text = level.ra_sv_text + " player " + level.ra_sv_idx + " (given again)";
+            }
+        }
+        level.ra_sv_idx++;
+    }
+}
+
+// The number for the save, sent when it changes (ra_specials_manager's loop).
+function ra_save_publish()
+{
+    // not restored yet: a save made now keeps the loaded progress
+    if ( level.ra_sv_wait )
+        return;
+    level.ra_sv_num = 0;
+    level.ra_sv_b = 1;
+    level.ra_sv_k = 0;
+    while ( level.ra_sv_k < 6 )
+    {
+        if ( level.ra_boss_done[ level.ra_sv_k ] && !istrue( level.ra_sv_on[ level.ra_sv_k ] ) )
+            level.ra_sv_num = level.ra_sv_num + level.ra_sv_b;
+        level.ra_sv_b = level.ra_sv_b * 2;
+        level.ra_sv_k++;
+    }
+    if ( isdefined( level.ra_vcr_done ) )
+    {
+        if ( istrue( level.ra_vcr_done[ 0 ] ) )
+            level.ra_sv_num = level.ra_sv_num + 64;
+        if ( istrue( level.ra_vcr_done[ 1 ] ) )
+            level.ra_sv_num = level.ra_sv_num + 128;
+        if ( istrue( level.ra_vcr_done[ 3 ] ) )
+            level.ra_sv_num = level.ra_sv_num + 256;
+    }
+    if ( level.ra_sv_num == level.ra_sv_last )
+        return;
+    level.ra_sv_last = level.ra_sv_num;
+    setdvar( @"rex_arena_save", "" + level.ra_sv_num );
+    nengine_store_set( "rex_arena", "save_progress", level.ra_sv_num );
+    level.ra_sp_dirty = 1;
 }
 
 function ra_selected()
@@ -478,6 +696,156 @@ function ra_spawned( params )
     }
 }
 
+// 1.3: the arena is a streamed piece of the map, and once it never came (a
+// save resumed as the fourth Rex of one run of the game, 2026-12-22): the
+// player was dropped through the missing floor. So the drop now needs that
+// floor. It is looked for in seven places, with the trace of ra_void_claw: its
+// own three, which found the floor in all 42 good recordings, and four where
+// players stood (three of them on the pyramid); two must be there. In good
+// matches it is there by 8 s, when it is first asked. What this mod builds
+// waits for the floor too (rx_user_machines), so it cannot be taken for it.
+function ra_arena_floor()
+{
+    level.ra_af_spot = [];
+    level.ra_af_spot[ 0 ] = ( 29420.1, -28906.5, 2067 );
+    level.ra_af_spot[ 1 ] = ( 27731, -27425, 2104 );
+    level.ra_af_spot[ 2 ] = ( 29419.3, -26230.4, 2104.1 );
+    level.ra_af_spot[ 3 ] = ( 29691, -29560, 2120 );
+    level.ra_af_spot[ 4 ] = ( 29919, -27579, 2209 );
+    level.ra_af_spot[ 5 ] = ( 29478, -27813, 2209 );
+    level.ra_af_spot[ 6 ] = ( 29462, -27180, 2204 );
+    level.ra_af_n = 0;
+    level.ra_af_i = 0;
+    while ( level.ra_af_i < level.ra_af_spot.size )
+    {
+        level.ra_af_p = level.ra_af_spot[ level.ra_af_i ];
+        // a miss gives the end of the trace
+        level.ra_af_hit = physicstrace( level.ra_af_p + ( 0, 0, 300 ), level.ra_af_p - ( 0, 0, 400 ) );
+        if ( isdefined( level.ra_af_hit ) && level.ra_af_hit[ 2 ] > level.ra_af_p[ 2 ] - 399 )
+            level.ra_af_n++;
+        level.ra_af_i++;
+    }
+    return level.ra_af_n >= 2;
+}
+
+// Record only: the floor spots found and the engine's own answer for the place
+// asked for. One call, not a watch: traces while the arena streams in are best
+// avoided (the start crashes came in that time).
+function ra_arena_note_state( when )
+{
+    nengine_store_set( "rex_arena", "arena_floor", level.ra_af_n + " of " + level.ra_af_spot.size + " spots " + when + ", stream " + ( istrue( self isadditionalstreamposready() ) ? "ready" : "not ready" ) );
+}
+
+// Both of the engine's stream requests for the arena: the one of the move, and
+// the one the game makes ahead of a spawn and in Rex's own intro.
+function ra_arena_ask()
+{
+    self setadditionalstreamposuntilcleared( self.ra_point.origin, 3 );
+    self predictstreamposuntilcleared( self.ra_point.origin, 3 );
+}
+
+// Keep the player at a place, without falling, until the arena's floor is there
+// or the time is up.
+function ra_arena_hold( place, seconds )
+{
+    self dontinterpolate();
+    self.ra_af_left = seconds * 10;
+    while ( self.ra_af_left > 0 )
+    {
+        // every half second
+        if ( self.ra_af_left % 5 == 0 && ra_arena_floor() )
+            return;
+        self setorigin( place );
+        self setvelocity( ( 0, 0, 0 ) );
+        self.ra_af_left--;
+        wait 0.1;
+    }
+}
+
+// The floor is not there 3 s after the move. Ask again and wait 8 s; then go to
+// Rex's own start for 6 s with the requests dropped first, so that the streamer
+// lets go of the arena and takes it anew; then 10 s more at the arena. The
+// white screen stays up. Returns 1 as soon as the floor is there, standing the
+// player on it.
+function ra_arena_fetch()
+{
+    self.ra_arena_wait = 1;
+    nengine_store_set( "rex_arena", "status", "arena_floor_missing" );
+    nengine_store_set( "rex_arena", "arena_fetch", "waiting" );
+    ra_mark( "floor_missing" );
+    namespace_214d79f87f4bf971::function_b2fc2925c70ceb16( #"hash_46ccd37542b93aee", "ignore_playable_area_check", 1 );
+    namespace_214d79f87f4bf971::function_b2fc2925c70ceb16( #"hash_46ccd37542b93aee", "ignoreme", 1 );
+    setdvar( @"rex_arena_note", "LOADING THE ARENA|One moment|" + function_83bf4b34fbbe124b() + "|24" );
+    self.ra_af_start = ( 409.4 + self.ra_slot * 40, -3853, 1886.5 );
+    self ra_arena_ask();
+    self ra_arena_hold( self.ra_point.origin, 8 );
+    if ( !ra_arena_floor() )
+    {
+        nengine_store_set( "rex_arena", "arena_fetch", "asking anew from Rex's start" );
+        self clearadditionalstreampos();
+        self clearpredictedstreampos();
+        self ra_arena_hold( self.ra_af_start, 2 );
+        self ra_arena_ask();
+        self ra_arena_hold( self.ra_af_start, 4 );
+        self ra_arena_hold( self.ra_point.origin, 10 );
+    }
+    self clearpredictedstreampos();
+    self.ra_arena_wait = 0;
+    self.ra_arena_ok = ra_arena_floor();
+    self ra_arena_note_state( "after waiting" );
+    if ( !self.ra_arena_ok )
+    {
+        nengine_store_set( "rex_arena", "arena_fetch", "the floor never came" );
+        return 0;
+    }
+    nengine_store_set( "rex_arena", "arena_fetch", "the floor came " + ( function_83bf4b34fbbe124b() - self.ra_arena_t ) + " ms after the first request" );
+    setdvar( @"rex_arena_note", "" );
+    self dontinterpolate();
+    self setorigin( self.ra_point.origin );
+    namespace_214d79f87f4bf971::function_9a5ee51116044765( #"hash_46ccd37542b93aee" );
+    return 1;
+}
+
+// The arena never came: nobody is dropped. The player waits at Rex's own start,
+// held up if that has no floor either, unharmed and ignored, and is told what
+// to do. Only Save & Quit writes the save, so it is still as it was. Should the
+// arena come after all, the drop starts over.
+function ra_arena_missing()
+{
+    self endon( #"disconnect" );
+    self endon( #"death" );
+    self endon( #"ra_drop_restart" );
+    level endon( #"game_ended" );
+    self dontinterpolate();
+    self setorigin( self.ra_af_start );
+    self.takedamage = 0;
+    self.ra_af_ground = physicstrace( self.ra_af_start + ( 0, 0, 50 ), self.ra_af_start - ( 0, 0, 300 ) );
+    self.ra_af_float = !isdefined( self.ra_af_ground ) || self.ra_af_ground[ 2 ] < self.ra_af_start[ 2 ] - 299;
+    nengine_store_set( "rex_arena", "arena_missing_start_floor", self.ra_af_float ? "missing too" : "there" );
+    nengine_store_save( "rex_arena", "runtime" );
+    self.ra_af_left = 0;
+    while ( self.ra_af_left % 10 != 0 || !ra_arena_floor() )
+    {
+        if ( self.ra_af_left <= 0 )
+        {
+            self.ra_af_left = 100;
+            setdvar( @"rex_arena_note", "THE ARENA DID NOT LOAD|Leave the match, close the game and start it again. Any saved game is kept.|" + function_83bf4b34fbbe124b() + "|12" );
+            level.ra_note_until = function_83bf4b34fbbe124b() + 12000;
+        }
+        if ( self.ra_af_float )
+        {
+            self setorigin( self.ra_af_start );
+            self setvelocity( ( 0, 0, 0 ) );
+        }
+        self.ra_af_left--;
+        wait 0.1;
+    }
+    nengine_store_set( "rex_arena", "arena_fetch", "the floor came after the drop was called off" );
+    setdvar( @"rex_arena_note", "" );
+    self.takedamage = 1;
+    self thread ra_drop_in();
+}
+
 // 0.1.3's move: stream the arena first, then place the player on one of its
 // four points. Returns 0 if the arena was never prepared.
 // 0.5.58: 5 s of streaming before the move (was 2) and 3 s after it (was 2), as
@@ -498,11 +866,13 @@ function ra_move_to_arena()
         return 0;
     }
     self.ra_slot = self getentitynumber() % 4;
+    self.ra_arena_wait = 0;
     self.ra_point = level.ra_points[ self.ra_slot ];
     nengine_store_set( "rex_arena", "target_origin", self.ra_point.origin );
     nengine_store_set( "rex_arena", "status", "stream_requested" );
     ra_mark( "stream_requested" );
     self setadditionalstreamposuntilcleared( self.ra_point.origin, 3 );
+    self.ra_arena_t = function_83bf4b34fbbe124b();
     wait 5;
     self dontinterpolate();
     self setorigin( self.ra_point.origin );
@@ -510,7 +880,19 @@ function ra_move_to_arena()
     nengine_store_set( "rex_arena", "immediate_origin", self.origin );
     ra_mark( "moved" );
     wait 3;
+    // 1.3: no drop without the arena's floor
+    self.ra_arena_ok = ra_arena_floor();
+    self ra_arena_note_state( "3 s after the move" );
+    if ( !self.ra_arena_ok )
+        self.ra_arena_ok = self ra_arena_fetch();
     self clearadditionalstreampos();
+    if ( !self.ra_arena_ok )
+    {
+        nengine_store_set( "rex_arena", "status", "arena_did_not_load" );
+        ra_mark( "arena_missing" );
+        self thread ra_arena_missing();
+        return 0;
+    }
     level.ra_players_moved++;
     nengine_store_set( "rex_arena", "players_moved", level.ra_players_moved );
     nengine_store_set( "rex_arena", "last_player_origin", self.origin );
@@ -660,6 +1042,13 @@ function ra_entry_veil_timeout()
     self endon( #"ra_drop_restart" );
     self endon( #"ra_entry_veil_cancel" );
     wait 25;
+    // 1.3: the arena is being waited for (ra_arena_fetch, about 24 s at most)
+    if ( istrue( self.ra_arena_wait ) )
+    {
+        while ( istrue( self.ra_arena_wait ) )
+            wait 0.5;
+        wait 10;
+    }
     if ( isdefined( self.ra_entry_veil_active ) && self.ra_entry_veil_active )
         self ra_entry_veil_clear( "safety_timeout" );
 }
@@ -2115,6 +2504,8 @@ function ra_specials_manager()
     if ( !ra_selected() )
         return;
     ra_sp_roster();
+    // 1.3: a resumed save's boss events and rewards
+    ra_save_apply();
     nengine_store_set( "rex_arena", "specials", "waiting_for_start" );
     nengine_store_set( "rex_arena", "specials_types", level.ra_sp_pool[ 0 ].size + level.ra_sp_pool[ 1 ].size + level.ra_sp_pool[ 2 ].size );
     nengine_store_save( "rex_arena", "runtime" );
@@ -2126,11 +2517,13 @@ function ra_specials_manager()
     level.ra_sp_start_t = 0;
     level.ra_sp_watch_t = 0;
     level.ra_sp_dirty = 0;
+    ra_save_watch();
     nengine_store_set( "rex_arena", "specials", "watching_rounds" );
     nengine_store_save( "rex_arena", "runtime" );
     while ( true )
     {
         wait 0.25;
+        ra_save_publish();
         if ( level.ra_sp_dirty )
         {
             level.ra_sp_dirty = 0;
@@ -3257,6 +3650,9 @@ function ra_guardian_ultra_reward()
     nengine_store_set( "rex_arena", "boss_guardian_reward", level.ra_gu_text );
     // 0.5.87: the Arsenal's rarity row gets the Ultra upgrade
     ra_arsenal_ultra_add();
+    // 1.3: given again on resume, without the popup
+    if ( level.ra_sv_quiet )
+        return;
     ra_reward_splash_ready( #"hash_bfb53fe0bfcb8ec2", %"hash_992aea7c6cb791c", %"hash_177493ec59855c74" );
     level.ra_gu_slot = [];
     level.ra_gu_i = 0;
@@ -3580,6 +3976,9 @@ function ra_caltheris_pap_reward()
         level.ra_cp_text = level.ra_cp_text + "; level table size " + level.var_f77ef06e8d43541e[ "hintstring_only" ].var_38660cab607b147e.size;
     level.ra_cp_text = level.ra_cp_text + "; map menu lookup " + ( isdefined( level.var_2616e52fe1bd99e6 ) ? "set" : "none" );
     nengine_store_set( "rex_arena", "boss_caltheris_reward", level.ra_cp_text );
+    // 1.3: given again on resume, without the popup
+    if ( level.ra_sv_quiet )
+        return;
     ra_reward_splash_ready( #"hash_f88b3d2ef10dd8b5", %"hash_992aea7c6cb791c", %"hash_a9209f641ec857" );
     level.ra_cp_slot = [];
     level.ra_cp_i = 0;
@@ -6511,6 +6910,10 @@ function rx_user_machines()
     wait 8;
     if ( !ra_selected() )
         return;
+    // 1.3: they stand on the arena's floor and are placed by traces: not
+    // before it is there (ra_arena_floor)
+    while ( !ra_arena_floor() )
+        wait 0.5;
     if ( !ra_launch_off( "box" ) )
         level thread rx_box_manager();
     if ( !ra_launch_off( "box_wonder" ) )
@@ -6768,6 +7171,8 @@ function ra_void_claw_fight( e )
     if ( !isdefined( level.ra_vcr_quiet ) )
         level.ra_vcr_quiet = [];
     level.ra_vcr_quiet[ e ] = 0;
+    // 1.3: not done yet for a save
+    level.ra_sv_on[ e ] = 1;
     // 0.6.1: the round-select pedestals are off while it is on
     if ( !isdefined( level.ra_fight_n ) )
         level.ra_fight_n = 0;
@@ -6805,6 +7210,7 @@ function ra_void_claw_fight( e )
     // 0.6.8: the round is over with its boss
     ra_boss_round_skip( e );
     ra_void_claw_reward( e );
+    level.ra_sv_on[ e ] = 0;
 }
 
 // 0.5.93: a boss-pedestal fight completed (user: "can we make it so if u
@@ -6898,7 +7304,9 @@ function ra_void_claw_upgrade()
     level.ra_vcu_s = undefined;
     nengine_store_set( "rex_arena", "void_claw_reward", "round " + level.ra_sp_round + ": " + level.ra_vcr_count + " of 3:" + level.ra_vcr_list + "; " + level.ra_vcu_n + " Void Claw pedestals upgraded" );
     // 0.5.94: the game's reward popup, after the boss's own reward popup
-    level thread ra_void_talon_splash();
+    // (1.3: not on resume)
+    if ( !level.ra_sv_quiet )
+        level thread ra_void_talon_splash();
 }
 
 // 0.5.94: the Void Talon popup (user: "why not a game style pop up i even made

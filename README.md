@@ -56,6 +56,19 @@ You'll find it in **Zombies > Survival > Veytharion's Gauntlet**, in Play Solo a
 - Custom loading intro: four pictures of the arena pan across the loading screen
 - Rex's own zombies and special rounds
 
+## Save & Quit
+
+Save & Quit in the Gauntlet, and **Continue Saved Game** shows Veytharion's Gauntlet with its own picture. Resume drops you back into the arena. It's part of the mod: nothing else to install.
+
+- **Its own save:** the Gauntlet and Rex Infernus don't replace each other's save. Both are listed, each with its own name and picture, and each resumes where you left it.
+- The game saves at the end of every round, so you resume at the start of the round you were in. In your first round there's nothing to save yet: finish it first.
+- Besides what Kronos saves (your round, weapons and so on), the save remembers which bosses you've beaten and gives their rewards back: Golden Armor, Ultra rarity, Pack-a-Punch IV and the Void Talon.
+- Saving during a boss fight starts that fight again when you resume.
+- There's one Gauntlet save. Saving again replaces it.
+- **Keep the mod on to resume.** With it removed or switched off, the Gauntlet save is hidden from Continue Saved Game. It comes back when the mod is on again.
+
+**Saves from 1.2.1 and older:** those versions had no Save & Quit support and no companion mod. A save made with them is an ordinary Rex Infernus save, so it still shows and resumes as Rex Infernus. The mod leaves it alone.
+
 ## Screenshots
 
 | Z-Rex | The Guardian | Caltheris |
@@ -73,6 +86,10 @@ You'll find it in **Zombies > Survival > Veytharion's Gauntlet**, in Play Solo a
 | ![Armor wall buy next to the Wunderfizz](Screenshots/armor-wall-buy.jpg) | ![T.E.D.D. Tasks in the arena](Screenshots/tedd-tasks.jpg) |
 
 ## What's new
+
+**1.3**
+- **Save & Quit:** the Gauntlet has its own save next to your Rex Infernus one, with its own name and picture in Continue Saved Game. Resume brings you back to the arena with your beaten bosses and rewards.
+- **Safer drop-in:** you're only dropped once the arena's floor has loaded. If the game never loads it, you get a message instead of falling through.
 
 **1.2.1**
 - **Wonderbar** gives the Warden Blight about half the time (it was about 1 in 4), and never a second one if you're already holding it.
@@ -93,14 +110,15 @@ You'll find it in **Zombies > Survival > Veytharion's Gauntlet**, in Play Solo a
 
 ## Install
 
-**From the Kronos Workshop:** find Veytharion's Gauntlet and install it.
+**From the Kronos Workshop:** find Veytharion's Gauntlet and install it. If you already have it, press **UPDATE** when 1.3 shows up.
 
 **By hand:**
 
-1. Download **[Veytharions-Gauntlet-1.2.1.zip](https://github.com/DellxCell/Veytharion-Gauntlet/releases/download/v1.2.1/Veytharions-Gauntlet-1.2.1.zip)** from the [latest release](https://github.com/DellxCell/Veytharion-Gauntlet/releases/latest).
+1. Download **[Veytharions-Gauntlet-1.3.zip](https://github.com/DellxCell/Veytharion-Gauntlet/releases/download/v1.3/Veytharions-Gauntlet-1.3.zip)** from the [latest release](https://github.com/DellxCell/Veytharion-Gauntlet/releases/latest).
 2. Close Black Ops 7 and KronosLauncher completely.
-3. Extract the zip into `C:\Kronos\cod25\kronos\mods`. You should end up with `C:\Kronos\cod25\kronos\mods\rex_arena\mod.json`, plus the `scripts`, `lua` and `images` folders next to it.
-4. Launch the game through Kronos as usual.
+3. If you're updating, delete the old `C:\Kronos\cod25\kronos\mods\rex_arena` folder first. Your saves aren't in it.
+4. Extract the zip into `C:\Kronos\cod25\kronos\mods`. You should end up with `C:\Kronos\cod25\kronos\mods\rex_arena\mod.json`, plus the `scripts`, `lua` and `images` folders next to it.
+5. Launch the game through Kronos as usual.
 
 The release also lists the mod's files one by one, without folders. Those are for the Kronos Workshop, which puts each file in its folder for you. To install by hand, use the zip.
 
@@ -109,8 +127,9 @@ The release also lists the mod's files one by one, without folders. Those are fo
 
 ## Known issues
 
-- **Avoid Save & Quit** in the gauntlet. Saving and resuming in the arena hasn't been tested.
+- Kronos' menu remembers the Gauntlet save in `C:\Kronos\cod25\kronos\bo6\picks.json`. If you delete that file, the save is no longer listed.
 - Now and then the game crashes while the match is loading in. Start the match again.
+- The game can fail to load the arena. It has happened once, on the fourth Gauntlet match without closing the game. You then see **THE ARENA DID NOT LOAD** instead of the drop-in: leave the match, close the game completely and start it again. Your saved game is kept.
 - **Carry-forward crash:** with **Carry-forward** on in KronosLauncher, some launches start badly because Kronos' carry-forward weapon setup doesn't finish loading. The drop-in can then freeze on the white screen or right after landing, and the game can crash. Close the game completely, launch it again through Kronos and start the match again. Turning carry-forward off avoids these bad launches.
 - Beaten bosses' bodies stay in the arena for the rest of the match.
 - With Wonderbar, the box can give you a wonder weapon you already hold, except the Warden Blight.
